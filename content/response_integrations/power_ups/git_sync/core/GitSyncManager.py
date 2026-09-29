@@ -51,6 +51,50 @@ class MergeConflictError(Exception):
     """A merge conflict was discovered."""
 
 
+_UUID_PATTERN = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+def _replace_identifiers_in_string(value: str, identifier_mappings: dict[str, str]) -> str:
+    """Replace a string that is an old identifier, or UUIDs embedded in it."""
+    if value in identifier_mappings:
+        return identifier_mappings[value]
+
+    return _UUID_PATTERN.sub(
+        lambda match: identifier_mappings.get(match.group(0), match.group(0)),
+        value,
+    )
+
+
+def _replace_identifiers_in_place(data: Any, identifier_mappings: dict[str, str]) -> Any:
+    """Recursively replace old identifiers in dict keys and string values.
+
+    Dicts and lists are modified in place so existing references to them stay valid.
+    """
+    if isinstance(data, dict):
+        items = list(data.items())
+        data.clear()
+        for key, value in items:
+            new_key = (
+                _replace_identifiers_in_string(key, identifier_mappings)
+                if isinstance(key, str)
+                else key
+            )
+            data[new_key] = _replace_identifiers_in_place(value, identifier_mappings)
+        return data
+
+    if isinstance(data, list):
+        for index, item in enumerate(data):
+            data[index] = _replace_identifiers_in_place(item, identifier_mappings)
+        return data
+
+    if isinstance(data, str):
+        return _replace_identifiers_in_string(data, identifier_mappings)
+
+    return data
+
+
 class GitSyncManager:
     """GitSync main interface.
 
@@ -659,11 +703,40 @@ class WorkflowInstaller:
         """Install a new workflow to the platform."""
         self.logger.info(f"Installing new workflow '{workflow.name}'")
         self._define_workflow_as_new(workflow)
+        self._regenerate_step_identifiers(workflow)
         self._process_steps(workflow)
         self._remap_workflow_roles(workflow)
         self.api.save_playbook(workflow.raw_data)
         self._save_workflow_mod_time_to_context(workflow)
         self.logger.info(f"New workflow '{workflow.name}' was installed successfully")
+
+    def _regenerate_step_identifiers(self, workflow: Workflow) -> None:
+        """Give every step of a new workflow a fresh identifier.
+
+        Step identifiers coming from git belong to the workflow in the source platform.
+        Reusing them for a new workflow means two different workflows share the same
+        step identifiers, which can cause the platform to overwrite the steps of one
+        workflow when the other one is saved or imported.
+
+        All references to the old identifiers (step relations, parallel action
+        containers, loops, parameters, overview widgets, etc.) are updated as well.
+        """
+        identifier_mappings: dict[str, str] = {}
+        for step in self._flatten_playbook_steps(workflow.raw_data.get("steps", [])):
+            new_identifier = str(uuid.uuid4())
+            old_identifier = step.get("identifier")
+            old_original_identifier = step.get("originalStepIdentifier")
+            if old_identifier:
+                identifier_mappings[old_identifier] = new_identifier
+            if old_original_identifier and old_original_identifier not in identifier_mappings:
+                identifier_mappings[old_original_identifier] = new_identifier
+
+        if not identifier_mappings:
+            return
+
+        _replace_identifiers_in_place(workflow.raw_data, identifier_mappings)
+        for step in self._flatten_playbook_steps(workflow.raw_data.get("steps", [])):
+            step["originalStepIdentifier"] = step.get("identifier")
 
     def _remap_workflow_roles(self, workflow: Workflow) -> None:
         """Remap the role IDs of a workflow overviewTemplate based on the roles available in the system.

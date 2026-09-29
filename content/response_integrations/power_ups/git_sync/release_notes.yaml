@@ -521,3 +521,11 @@
   item_type: Job
   publish_time: '2026-07-29'
   ticket_number: '528045736'
+- description: Pull Playbook, Pull Content - New playbooks and blocks now get new step
+    identifiers instead of reusing the ones from git, to prevent overwriting existing
+    blocks on import.
+  version: 52.0
+  item_name: GitSync
+  item_type: Integration
+  publish_time: '2026-09-29'
+  ticket_number: '566103513'
